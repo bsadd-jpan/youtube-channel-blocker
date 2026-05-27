@@ -266,6 +266,64 @@ function processCommentUserBlock(item, options) {
 }
 
 // ============================================================
+// コラボ動画ユーティリティ
+// ============================================================
+
+/** コラボ接続詞（Latin/Cyrillic/Korean系：単語＋空白を必要とする） */
+const COLLAB_CONNECTOR_WORDS = [
+  'and', 'og', 'och', 'und', 'en', 'ed', 'oraz', 'agus', 've',
+  'y', 'e', 'et', 'a', 'i', 'и', '및',
+];
+
+/** コラボ接続詞（CJK系：後続空白なしでも区切るため別扱い） */
+const COLLAB_CONNECTOR_CJK = ['和', '與', '与', '及', '跟', '과', '와', 'と'];
+
+/** コラボ用テキストspanセレクタ */
+const COLLAB_TEXT_SPAN_SELECTOR =
+  '.ytContentMetadataViewModelMetadataText, .yt-content-metadata-view-model__metadata-text';
+
+/** コラボ判定マーカー（複数チャンネルアバター） */
+const COLLAB_MARKER_SELECTOR = 'yt-avatar-stack-view-model';
+
+/**
+ * コラボ動画の2つ目以降のチャンネル名から先頭の接続詞を除去
+ * 例: "、エルコレ~宗右衛門超TV~" → "エルコレ~宗右衛門超TV~"   (日)
+ *     "and Some Channel"        → "Some Channel"             (英)
+ *     "및 エルコレ~宗右衛門超TV~"  → "エルコレ~宗右衛門超TV~"   (韓)
+ *     "和エルコレ~宗右衛門超TV~"   → "エルコレ~宗右衛門超TV~"   (中)
+ */
+function stripCollabConnector(text) {
+  if (!text) return text;
+  let result = text.replace(/^[\s　、，,;；&+・]+/, '');
+  const wordPattern = new RegExp('^(?:' + COLLAB_CONNECTOR_WORDS.join('|') + ')\\s+', 'i');
+  result = result.replace(wordPattern, '');
+  const cjkPattern = new RegExp('^(?:' + COLLAB_CONNECTOR_CJK.join('|') + ')\\s*');
+  result = result.replace(cjkPattern, '');
+  return result.trim();
+}
+
+/**
+ * ytd-video-renderer など #attributed-channel-name 形式のコラボから
+ * 各チャンネル名を抽出する。テキストノードを巡回し、空文字列や接続詞単独ノードを除外。
+ * @param {Element} item
+ * @returns {string[]} - チャンネル名の配列（2以上ならコラボ確定）
+ */
+function extractAttributedChannelNames(item) {
+  const attributed = item.querySelector('#attributed-channel-name');
+  if (!attributed) return [];
+  const walker = document.createTreeWalker(attributed, NodeFilter.SHOW_TEXT);
+  const names = [];
+  let node;
+  while ((node = walker.nextNode())) {
+    const text = (node.textContent || '').trim();
+    if (!text) continue;
+    const cleaned = names.length === 0 ? text : stripCollabConnector(text);
+    if (cleaned) names.push(cleaned);
+  }
+  return names;
+}
+
+// ============================================================
 // 動画アイテム処理
 // ============================================================
 
@@ -322,21 +380,71 @@ function processVideoItem(item, options) {
   const channelNameElem = item.querySelector(channelSelector);
   if (!channelNameElem) return;
 
-  // 再生数・日付行（•区切りがある行）を誤検出した場合はスキップ
-  // ただし履歴等でチャンネル名と再生数が同じ行の場合はスキップしない
-  const metadataRow = channelNameElem.closest('.yt-content-metadata-view-model__metadata-row, .ytContentMetadataViewModelMetadataRow');
-  if (metadataRow?.querySelector('.yt-content-metadata-view-model__delimiter, .ytContentMetadataViewModelDelimiter')) {
-    const container = metadataRow.parentElement;
-    const allRows = container?.querySelectorAll('.yt-content-metadata-view-model__metadata-row, .ytContentMetadataViewModelMetadataRow') || [];
-    const hasChannelRow = Array.from(allRows).some(row =>
-      row !== metadataRow && !row.querySelector('.yt-content-metadata-view-model__delimiter, .ytContentMetadataViewModelDelimiter')
-    );
-    if (hasChannelRow) return;
+  // チャンネルリンク（/@ または /channel/）が取れていれば確実にチャンネル名なので、行の誤検出判定は不要
+  const channelLinkSelector = 'a[href^="/@"], a[href^="/channel/"]';
+  const channelNameLink = channelNameElem.matches?.(channelLinkSelector)
+    ? channelNameElem
+    : channelNameElem.querySelector(channelLinkSelector);
+
+  if (!channelNameLink) {
+    // 再生数・日付行（•区切りがある行）を誤検出した場合はスキップ
+    // ただし履歴等でチャンネル名と再生数が同じ行の場合はスキップしない
+    const metadataRow = channelNameElem.closest('.yt-content-metadata-view-model__metadata-row, .ytContentMetadataViewModelMetadataRow');
+    if (metadataRow?.querySelector('.yt-content-metadata-view-model__delimiter, .ytContentMetadataViewModelDelimiter')) {
+      const container = metadataRow.parentElement;
+      const allRows = container?.querySelectorAll('.yt-content-metadata-view-model__metadata-row, .ytContentMetadataViewModelMetadataRow') || [];
+      const hasChannelRow = Array.from(allRows).some(row =>
+        row !== metadataRow && !row.querySelector('.yt-content-metadata-view-model__delimiter, .ytContentMetadataViewModelDelimiter')
+      );
+      if (hasChannelRow) return;
+      // チャンネル名なしの再生数・日付専用行（MediumTextクラスで識別）はスキップ
+      if (container?.classList.contains('ytContentMetadataViewModelMediumText') ||
+          container?.classList.contains('yt-content-metadata-view-model--medium-text')) {
+        return;
+      }
+    }
   }
 
-  const channelNameLink = channelNameElem.querySelector('a[href^="/@"], a[href^="/channel/"]');
-  const channelName = (channelNameLink || channelNameElem).textContent.trim();
+  let channelName = (channelNameLink || channelNameElem).textContent.trim();
   if (!channelName) return;
+
+  // コラボ動画検出：アバタースタックがあり、かつチャンネルリンクが取れていない場合
+  const isCollab = !channelNameLink && !!item.querySelector(COLLAB_MARKER_SELECTOR);
+  let collabFormat = null;       // 'lockup' | 'attributed' | null
+  let collabSpans = null;
+  let allChannelNames = [channelName];
+
+  if (isCollab) {
+    // 形式1: Lockup（関連動画サイドバー等）—— 行内の複数 text span
+    const channelRow = channelNameElem.closest(
+      '.ytContentMetadataViewModelMetadataRow, .yt-content-metadata-view-model__metadata-row'
+    );
+    if (channelRow) {
+      const spans = Array.from(channelRow.querySelectorAll(COLLAB_TEXT_SPAN_SELECTOR));
+      if (spans.length >= 2) {
+        collabFormat = 'lockup';
+        collabSpans = spans;
+        allChannelNames = spans.map((span, idx) => {
+          const raw = (span.textContent || '').trim();
+          return idx === 0 ? raw : stripCollabConnector(raw);
+        }).filter(Boolean);
+      }
+    }
+
+    // 形式2: ytd-video-renderer 等の #attributed-channel-name 形式
+    if (!collabFormat) {
+      const names = extractAttributedChannelNames(item);
+      if (names.length >= 2) {
+        collabFormat = 'attributed';
+        allChannelNames = names;
+      }
+    }
+
+    // コラボ検出に成功したら、主キーとなる channelName を1つ目に揃える
+    if (collabFormat && allChannelNames.length > 0) {
+      channelName = allChannelNames[0];
+    }
+  }
 
   // SPA遷移でチャンネル名が変わった場合、ボタンとホバー状態をリセット
   if (item.dataset.blockChannelName && item.dataset.blockChannelName !== channelName) {
@@ -346,12 +454,39 @@ function processVideoItem(item, options) {
   item.dataset.blockChannelName = channelName;
 
   // ホワイトリスト判定（ホワイトリストが有効かつ登録済みの場合のみ適用）
-  const isWhitelisted = whitelistBypassAll && whitelistedChannels.has(channelName);
+  // コラボの場合はいずれかのチャンネルがホワイトリスト登録されていれば適用
+  const isWhitelisted = whitelistBypassAll &&
+    allChannelNames.some(name => whitelistedChannels.has(name));
 
   // ×ボタン処理
   if (isWhitelisted || !showCloseButton) {
     // ホワイトリスト登録チャンネル、または×ボタン非表示設定：既存の×ボタンがあれば全て削除
     item.querySelectorAll('.block-btn').forEach(btn => btn.remove());
+  } else if (collabFormat === 'lockup') {
+    // コラボ動画（Lockup形式）：各チャンネル名 span の直前に × を1つずつ挿入
+    collabSpans.forEach((span, idx) => {
+      const name = allChannelNames[idx];
+      if (!name) return;
+      const prev = span.previousElementSibling;
+      if (prev?.classList?.contains('block-btn')) return;
+      const btn = createChannelBlockButton(name, onBlock);
+      span.parentElement.insertBefore(btn, span);
+    });
+  } else if (collabFormat === 'attributed') {
+    // コラボ動画（ytd-video-renderer形式）：標準挿入位置にN個の×を並べる
+    const insertTarget = insertBeforeSelector ? item.querySelector(insertBeforeSelector) : null;
+    const container = insertTarget?.parentElement || channelNameElem.parentElement;
+    if (container) {
+      const existing = Array.from(container.querySelectorAll(':scope > .block-btn'));
+      if (existing.length !== allChannelNames.length) {
+        existing.forEach((b) => b.remove());
+        allChannelNames.forEach((name) => {
+          const btn = createChannelBlockButton(name, onBlock);
+          if (insertTarget) container.insertBefore(btn, insertTarget);
+          else container.appendChild(btn);
+        });
+      }
+    }
   } else {
     // 未登録チャンネル：×ボタンを挿入
     if (!item.querySelector('.block-btn')) {
@@ -397,21 +532,21 @@ function processVideoItem(item, options) {
     return;
   }
 
-  // ブロックリストによる非表示
-  if (blockedChannels.has(channelName)) {
+  // ブロックリストによる非表示（コラボ動画はいずれかのチャンネルがマッチすれば非表示）
+  if (allChannelNames.some(name => blockedChannels.has(name))) {
     if (parentSelectors == null) return;
     hideItemOrParent(item, parentSelectors);
     return;
   }
 
   // チャンネル名キーワードセットによるブロック判定（AND条件）
-  if (matchesKeywordSets(channelName, channelKeywords)) {
+  if (allChannelNames.some(name => matchesKeywordSets(name, channelKeywords))) {
     hideItemOrParent(item, parentSelectors);
     return;
   }
 
   // チャンネル名正規表現によるブロック判定
-  if (channelRegexList.some((regex) => regex.test(channelName))) {
+  if (allChannelNames.some(name => channelRegexList.some((regex) => regex.test(name)))) {
     if (parentSelectors == null) return;
     hideItemOrParent(item, parentSelectors);
     return;
