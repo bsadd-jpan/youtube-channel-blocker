@@ -167,8 +167,9 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     chrome.storage.local.set({ [STORAGE_KEYS.BLOCKED_CHANNELS]: blockList }, () => {
+      const saveFailed = Boolean(chrome.runtime.lastError);
       getCurrentLang((lang) => {
-        if (chrome.runtime.lastError) {
+        if (saveFailed) {
           showStatus(t('saveFailed', lang), "red");
           return;
         }
@@ -238,7 +239,10 @@ document.addEventListener("DOMContentLoaded", () => {
         getCurrentLang((lang) => {
           try {
             const arr = JSON.parse(event.target.result);
-            if (!Array.isArray(arr)) throw new Error();
+            if (!Array.isArray(arr) || !arr.every((name) => typeof name === "string")) {
+              showStatus(t('importFail', lang), "red");
+              return;
+            }
             if (arr.length > LIMITS.BLOCK_LIST) {
               showStatus(t('importListLimit', lang), "red");
               return;

@@ -1,0 +1,334 @@
+[
+  {
+    "code": "af",
+    "label": "Afrikaans"
+  },
+  {
+    "code": "az",
+    "label": "Azərbaycan"
+  },
+  {
+    "code": "id",
+    "label": "Bahasa Indonesia"
+  },
+  {
+    "code": "ms",
+    "label": "Bahasa Malaysia"
+  },
+  {
+    "code": "bs",
+    "label": "Bosanski"
+  },
+  {
+    "code": "ca",
+    "label": "Català"
+  },
+  {
+    "code": "cs",
+    "label": "Čeština"
+  },
+  {
+    "code": "da",
+    "label": "Dansk"
+  },
+  {
+    "code": "de",
+    "label": "Deutsch"
+  },
+  {
+    "code": "et",
+    "label": "Eesti"
+  },
+  {
+    "code": "en-IN",
+    "label": "English (India)"
+  },
+  {
+    "code": "en-GB",
+    "label": "English (UK)"
+  },
+  {
+    "code": "en",
+    "label": "English (US)"
+  },
+  {
+    "code": "es",
+    "label": "Español (España)"
+  },
+  {
+    "code": "es-419",
+    "label": "Español (Latinoamérica)"
+  },
+  {
+    "code": "es-US",
+    "label": "Español (US)"
+  },
+  {
+    "code": "eu",
+    "label": "Euskara"
+  },
+  {
+    "code": "fil",
+    "label": "Filipino"
+  },
+  {
+    "code": "fr",
+    "label": "Français"
+  },
+  {
+    "code": "fr-CA",
+    "label": "Français (Canada)"
+  },
+  {
+    "code": "gl",
+    "label": "Galego"
+  },
+  {
+    "code": "hr",
+    "label": "Hrvatski"
+  },
+  {
+    "code": "zu",
+    "label": "IsiZulu"
+  },
+  {
+    "code": "is",
+    "label": "Íslenska"
+  },
+  {
+    "code": "it",
+    "label": "Italiano"
+  },
+  {
+    "code": "sw",
+    "label": "Kiswahili"
+  },
+  {
+    "code": "lv",
+    "label": "Latviešu valoda"
+  },
+  {
+    "code": "lt",
+    "label": "Lietuvių"
+  },
+  {
+    "code": "hu",
+    "label": "Magyar"
+  },
+  {
+    "code": "nl",
+    "label": "Nederlands"
+  },
+  {
+    "code": "no",
+    "label": "Norsk"
+  },
+  {
+    "code": "uz",
+    "label": "O‘zbek"
+  },
+  {
+    "code": "pl",
+    "label": "Polski"
+  },
+  {
+    "code": "pt-PT",
+    "label": "Português"
+  },
+  {
+    "code": "pt",
+    "label": "Português (Brasil)"
+  },
+  {
+    "code": "ro",
+    "label": "Română"
+  },
+  {
+    "code": "sq",
+    "label": "Shqip"
+  },
+  {
+    "code": "sk",
+    "label": "Slovenčina"
+  },
+  {
+    "code": "sl",
+    "label": "Slovenščina"
+  },
+  {
+    "code": "sr-Latn",
+    "label": "Srpski"
+  },
+  {
+    "code": "fi",
+    "label": "Suomi"
+  },
+  {
+    "code": "sv",
+    "label": "Svenska"
+  },
+  {
+    "code": "vi",
+    "label": "Tiếng Việt"
+  },
+  {
+    "code": "tr",
+    "label": "Türkçe"
+  },
+  {
+    "code": "be",
+    "label": "Беларуская"
+  },
+  {
+    "code": "bg",
+    "label": "Български"
+  },
+  {
+    "code": "ky",
+    "label": "Кыргызча"
+  },
+  {
+    "code": "kk",
+    "label": "Қазақ Тілі"
+  },
+  {
+    "code": "mk",
+    "label": "Македонски"
+  },
+  {
+    "code": "mn",
+    "label": "Монгол"
+  },
+  {
+    "code": "ru",
+    "label": "Русский"
+  },
+  {
+    "code": "sr",
+    "label": "Српски"
+  },
+  {
+    "code": "uk",
+    "label": "Українська"
+  },
+  {
+    "code": "el",
+    "label": "Ελληνικά"
+  },
+  {
+    "code": "hy",
+    "label": "Հայերեն"
+  },
+  {
+    "code": "iw",
+    "label": "עברית"
+  },
+  {
+    "code": "ur",
+    "label": "اردو"
+  },
+  {
+    "code": "ar",
+    "label": "العربية"
+  },
+  {
+    "code": "fa",
+    "label": "فارسی"
+  },
+  {
+    "code": "ne",
+    "label": "नेपाली"
+  },
+  {
+    "code": "mr",
+    "label": "मराठी"
+  },
+  {
+    "code": "hi",
+    "label": "हिन्दी"
+  },
+  {
+    "code": "as",
+    "label": "অসমীয়া"
+  },
+  {
+    "code": "bn",
+    "label": "বাংলা"
+  },
+  {
+    "code": "pa",
+    "label": "ਪੰਜਾਬੀ"
+  },
+  {
+    "code": "gu",
+    "label": "ગુજરાતી"
+  },
+  {
+    "code": "or",
+    "label": "ଓଡ଼ିଆ"
+  },
+  {
+    "code": "ta",
+    "label": "தமிழ்"
+  },
+  {
+    "code": "te",
+    "label": "తెలుగు"
+  },
+  {
+    "code": "kn",
+    "label": "ಕನ್ನಡ"
+  },
+  {
+    "code": "ml",
+    "label": "മലയാളം"
+  },
+  {
+    "code": "si",
+    "label": "සිංහල"
+  },
+  {
+    "code": "th",
+    "label": "ภาษาไทย"
+  },
+  {
+    "code": "lo",
+    "label": "ລາວ"
+  },
+  {
+    "code": "my",
+    "label": "ဗမာ"
+  },
+  {
+    "code": "ka",
+    "label": "ქართული"
+  },
+  {
+    "code": "am",
+    "label": "አማርኛ"
+  },
+  {
+    "code": "km",
+    "label": "ខ្មែរ"
+  },
+  {
+    "code": "zh-CN",
+    "label": "中文 (简体)"
+  },
+  {
+    "code": "zh-TW",
+    "label": "中文 (繁體)"
+  },
+  {
+    "code": "zh-HK",
+    "label": "中文 (香港)"
+  },
+  {
+    "code": "ja",
+    "label": "日本語"
+  },
+  {
+    "code": "ko",
+    "label": "한국어"
+  }
+]
