@@ -36,6 +36,10 @@ function createPopup() {
   popup.style.backgroundColor = "rgba(0,0,0,0.8)";
   popup.style.color = "white";
   popup.style.padding = "10px 10px";
+  popup.style.boxSizing = "border-box";
+  popup.style.width = "max-content";
+  popup.style.maxWidth = "min(360px, calc(100vw - 16px))";
+  popup.style.overflowWrap = "anywhere";
   popup.style.borderRadius = "10px";
   popup.style.fontSize = "18px";
   popup.style.pointerEvents = "none";
@@ -46,7 +50,7 @@ function createPopup() {
   return popup;
 }
 
-const popup = createPopup();
+let popup;
 let popupTimeout = null;
 
 /**
@@ -56,10 +60,14 @@ let popupTimeout = null;
  * @param {number} duration - 表示時間（ms, デフォルト5000）
  */
 function showPopupMessage(event, message, duration = 3000) {
-  if (!showBlockPopupFlag) return;
+  if (!showBlockPopupFlag || !document.body) return;
+  if (!popup?.isConnected) popup = createPopup();
   popup.textContent = message;
-  popup.style.left = `${event.clientX + 15}px`;
-  popup.style.top = `${event.clientY + 15}px`;
+  const inset = 8;
+  const left = Math.max(inset, Math.min(event.clientX + 15, window.innerWidth - popup.offsetWidth - inset));
+  const top = Math.max(inset, Math.min(event.clientY + 15, window.innerHeight - popup.offsetHeight - inset));
+  popup.style.left = `${left}px`;
+  popup.style.top = `${top}px`;
   popup.style.opacity = "1";
 
   if (popupTimeout) clearTimeout(popupTimeout);
@@ -80,66 +88,75 @@ function showPopupMessage(event, message, duration = 3000) {
  */
 function createChannelBlockButton(channelName, onBlock) {
   const btn = document.createElement("button");
+  btn.type = "button";
   btn.textContent = "×";
   btn.className = "block-btn";
+  btn.dataset.channelName = channelName;
+  btn.setAttribute("aria-label", document.documentElement.lang?.startsWith('ja') ? `${channelName}をブロック` : `Block ${channelName}`);
 
   btn.addEventListener("click", (event) => {
     event.stopPropagation();
     event.preventDefault();
 
-    const targetName = channelName || hoveredChannelName;
-
-    chrome.storage.local.get([STORAGE_KEYS.BLOCKED_CHANNELS], (result) => {
-      const updatedList = result[STORAGE_KEYS.BLOCKED_CHANNELS] || [];
-      if (updatedList.includes(targetName)) return;
-      if (updatedList.length >= LIMITS.BLOCK_LIST) {
-        getCurrentLang((lang) => {
-          showPopupMessage(event, t('blockListLimitReached', lang));
-        });
-        return;
-      }
-      updatedList.push(targetName);
-      chrome.storage.local.set({ [STORAGE_KEYS.BLOCKED_CHANNELS]: updatedList }, () => {
-        console.log(`Blocked: ${targetName}`);
-        onBlock();
-        getCurrentLang((lang) => {
-          showPopupMessage(event, t('blocked', lang) + targetName);
-        });
-      });
+    saveBlockedName(event, {
+      storageKey: STORAGE_KEYS.BLOCKED_CHANNELS,
+      name: channelName || hoveredChannelName,
+      limit: LIMITS.BLOCK_LIST,
+      limitMessage: 'blockListLimitReached',
+      onBlock,
     });
   });
   return btn;
 }
 
-/**
- * コメント用のブロックボタンを作成
- * @param {string} commentText
- * @returns {HTMLButtonElement}
- */
-function createBlockCommentButton(commentText) {
-  const btn = document.createElement("button");
-  btn.textContent = "×";
-  btn.className = "ycb-block-comment-btn";
+const pendingBlockWrites = new Map();
 
-  btn.addEventListener("click", (event) => {
-    chrome.storage.local.get({ [STORAGE_KEYS.BLOCKED_COMMENTS]: [] }, (result) => {
-      const list = result[STORAGE_KEYS.BLOCKED_COMMENTS];
-      if (!list.includes(commentText)) {
-        if (list.length >= LIMITS.COMMENT_LIST) {
-          getCurrentLang((lang) => {
-            showPopupMessage(event, t('listLimitReached', lang));
-          });
-          return;
-        }
-        list.push(commentText);
-        chrome.storage.local.set({ [STORAGE_KEYS.BLOCKED_COMMENTS]: list }, () => {
-          runBlocker();
-        });
-      }
+function saveBlockedName(event, options) {
+  const { storageKey } = options;
+  const previousWrite = pendingBlockWrites.get(storageKey) || Promise.resolve();
+  const write = () => persistBlockedName(event, options);
+  const pending = previousWrite.then(write, write);
+  pendingBlockWrites.set(storageKey, pending);
+  const clear = () => {
+    if (pendingBlockWrites.get(storageKey) === pending) pendingBlockWrites.delete(storageKey);
+  };
+  pending.then(clear, clear);
+}
+
+async function persistBlockedName(event, { storageKey, name, limit, limitMessage, onBlock }) {
+  let lang;
+  try {
+    const result = await new Promise((resolve, reject) => {
+      chrome.storage.local.get([storageKey, STORAGE_KEYS.LANGUAGE], (data) => {
+        const error = chrome.runtime?.lastError;
+        if (error || !data) reject(error);
+        else resolve(data);
+      });
     });
-  });
-
-  return btn;
+    lang = result[STORAGE_KEYS.LANGUAGE] === 'en' ? 'en' : 'ja';
+    const list = result[storageKey] || [];
+    if (list.includes(name)) {
+      onBlock();
+      return;
+    }
+    if (list.length >= limit) {
+      showPopupMessage(event, t(limitMessage, lang));
+      return;
+    }
+    await new Promise((resolve, reject) => {
+      chrome.storage.local.set({ [storageKey]: [...list, name] }, () => {
+        const error = chrome.runtime?.lastError;
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  } catch {
+    const locale = chrome.i18n?.getUILanguage?.() || navigator.language;
+    showPopupMessage(event, t('blockSaveFailed', lang || (locale.startsWith('ja') ? 'ja' : 'en')));
+    return;
+  }
+  onBlock();
+  showPopupMessage(event, t('blocked', lang) + name);
 }
 
 // ============================================================
@@ -174,12 +191,16 @@ function matchesKeywordSets(text, keywordSets) {
  */
 function hideItemOrParent(item, blockParentSelectors) {
   if (blockParentSelectors == null) return;
-  const parent = item.closest(blockParentSelectors);
-  if (parent) {
-    parent.style.display = "none";
-  } else {
-    item.style.display = "none";
+  hideElement(item.closest(blockParentSelectors) || item);
+}
+
+const hiddenElements = new Map();
+
+function hideElement(element) {
+  if (!hiddenElements.has(element)) {
+    hiddenElements.set(element, element.style.display);
   }
+  element.style.display = "none";
 }
 
 /**
@@ -190,7 +211,7 @@ function hideItemOrParent(item, blockParentSelectors) {
 function hideParentByChildSelector(childSelector, parentSelector) {
   document.querySelectorAll(childSelector).forEach((childElem) => {
     const parent = childElem.closest(parentSelector);
-    if (parent) parent.style.display = "none";
+    if (parent) hideElement(parent);
   });
 }
 
@@ -205,85 +226,122 @@ function hideParentByChildSelector(childSelector, parentSelector) {
  * @param {Object} options - 処理オプション
  * @param {Set<string>} options.blockedComments          - ブロック済みコメントユーザー
  * @param {string}     options.userSelector              - ユーザー名要素のセレクタ
- * @param {string|null} options.buttonContainerSelector  - ボタン挿入先セレクタ
- * @param {string|null} options.parentSelector           - 非表示対象の親要素セレクタ
  * @param {Function}   options.onBlock                   - ブロック後の再実行コールバック
  */
 function processCommentUserBlock(item, options) {
   const {
     blockedComments = new Set(),
     userSelector,
-    buttonContainerSelector = null,
-    parentSelector = null,
     onBlock,
   } = options;
 
-  const userElem = item.querySelector(userSelector);
+  const inThread = item.matches("ytd-comment-thread-renderer");
+  const authorName = author => (author.innerText ?? author.textContent).trim();
+  const findAuthor = selector => Array.from(item.querySelectorAll(selector))
+    .find(author => (!inThread || !author.closest("ytd-comment-replies-renderer")) &&
+      isRenderedWithin(author, item) && authorName(author));
+  const userElem = findAuthor(userSelector) ||
+    findAuthor("a#author-text, ytd-author-comment-badge-renderer a[href], #author-comment-badge a[href]");
   if (!userElem) return;
 
-  const userName = userElem.textContent?.trim();
-  if (!userName) return;
-
-  const parent = parentSelector ? item.closest(parentSelector) : item;
+  const userName = authorName(userElem);
 
   // ブロックユーザーなら即非表示
-  if (blockedComments.has(userName)) {
-    if (parent) parent.style.display = "none";
-  }
+  if (blockedComments.has(userName)) hideElement(item);
 
   // ブロックボタン追加（ユーザー名の左側）
-  if (buttonContainerSelector) {
-    const container = item.querySelector(buttonContainerSelector);
-    if (container && !container.querySelector(".block-user-btn")) {
-      const btn = document.createElement("button");
-      btn.textContent = "×";
-      btn.className = "block-user-btn";
-
-      container.insertBefore(btn, userElem);
-
-      btn.onclick = (event) => {
-        event.stopPropagation();
-        event.preventDefault();
-
-        chrome.storage.local.get({ [STORAGE_KEYS.BLOCKED_COMMENTS]: [] }, (data) => {
-          const updated = data[STORAGE_KEYS.BLOCKED_COMMENTS] || [];
-          if (!updated.includes(userName)) {
-            updated.push(userName);
-            chrome.storage.local.set({ [STORAGE_KEYS.BLOCKED_COMMENTS]: updated }, () => {
-              if (parent) parent.style.display = "none";
-              onBlock();
-              getCurrentLang((lang) => {
-                showPopupMessage(event, t('blocked', lang) + userName);
-              });
-            });
-          } else {
-            if (parent) parent.style.display = "none";
-          }
-        });
-      };
-    }
+  let button = userElem.previousElementSibling;
+  if (!button?.matches(".block-user-btn")) {
+    button = document.createElement("button");
+    button.textContent = "×";
+    button.className = "block-user-btn";
+    userElem.before(button);
   }
+
+  button.onclick = (event) => {
+    event.stopPropagation();
+    event.preventDefault();
+    saveBlockedName(event, {
+      storageKey: STORAGE_KEYS.BLOCKED_COMMENTS,
+      name: userName,
+      limit: LIMITS.COMMENT_LIST,
+      limitMessage: 'listLimitReached',
+      onBlock,
+    });
+  };
 }
 
 // ============================================================
 // コラボ動画ユーティリティ
 // ============================================================
 
-/** コラボ接続詞（Latin/Cyrillic/Korean系：単語＋空白を必要とする） */
-const COLLAB_CONNECTOR_WORDS = [
-  'and', 'og', 'och', 'und', 'en', 'ed', 'oraz', 'agus', 've',
-  'y', 'e', 'et', 'a', 'i', 'и', '및',
-];
-
 /** コラボ接続詞（CJK系：後続空白なしでも区切るため別扱い） */
-const COLLAB_CONNECTOR_CJK = ['和', '與', '与', '及', '跟', '과', '와', 'と'];
+const COLLAB_CONNECTOR_CJK = { zh: /^[和與与及跟]\s*/, ko: /^[과와]\s*/, ja: /^と\s*/, ar: /^و(?=\p{L})/u, iw: /^ו[-־]/u, he: /^ו[-־]/u };
+// YouTube's observed connector can differ from ICU ListFormat in this browser.
+const YOUTUBE_CONJUNCTIONS = {
+  az: 'və', uz: 'va', eu: 'eta', sq: 'dhe', be: 'і', ky: 'жана', kk: 'және', mn: 'ба', hy: 'և',
+  as: 'আৰু', pa: 'ਅਤੇ', or: 'ଏବଂ', my: 'နှင့်', ne: 'र', si: 'සහ', lo: 'ແລະ', ka: 'და', km: 'និង',
+  bs: 'i', gl: 'e', mk: 'и', is: 'og',
+};
 
 /** コラボ用テキストspanセレクタ */
 const COLLAB_TEXT_SPAN_SELECTOR =
-  '.ytContentMetadataViewModelMetadataText, .yt-content-metadata-view-model__metadata-text';
+  '.ytContentMetadataViewModelMetadataText, .yt-content-metadata-view-model__metadata-text, .yt-content-metadata-view-model-wiz__metadata-text, .ytContentMetadataViewModelWizMetadataText';
+
+const METADATA_ROW_SELECTOR =
+  '.ytContentMetadataViewModelMetadataRow, .yt-content-metadata-view-model__metadata-row, .yt-content-metadata-view-model-wiz__metadata-row, .ytContentMetadataViewModelWizMetadataRow';
+
+const METADATA_DELIMITER_SELECTOR =
+  '.ytContentMetadataViewModelDelimiter, .yt-content-metadata-view-model__delimiter, .yt-content-metadata-view-model-wiz__delimiter, .ytContentMetadataViewModelWizDelimiter';
+
+const CHANNEL_LINK_SELECTOR =
+  'a[href^="/@"], a[href^="/channel/"], a[href^="/c/"], a[href^="/user/"]';
+
+const METADATA_ONLY_PATTERNS = [
+  /^(?:CC|[248]K|HD|LIVE)$/i,
+  /^\p{N}+(?:[.,\s\u066b\u066c]\p{N}+)*(?:\s*[KMB万億])?(?:\s*(?:views?|watching|回(?:視聴)?|人が視聴中))?$/iu,
+  /^\p{N}+\s*(?:[smhdwy]|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s*ago$/iu,
+  /^\p{N}+\s*(?:秒|分|時間|日|週間|か月|ヶ月|年)前$/u,
+  /^\p{N}+\s+more$/iu,
+];
+
+function isMetadataOnlyText(text) {
+  return METADATA_ONLY_PATTERNS.some(pattern => pattern.test(text));
+}
 
 /** コラボ判定マーカー（複数チャンネルアバター） */
-const COLLAB_MARKER_SELECTOR = 'yt-avatar-stack-view-model';
+const COLLAB_MARKER_SELECTOR = 'yt-avatar-stack-view-model, yt-collaboration-avatar-stack-view-model';
+const COLLAB_BYLINE_SELECTOR = '#attributed-channel-name, .ytAvatarStackViewModelAvatarStackText, .yt-avatar-stack-view-model__avatar-stack-text';
+const COLLAB_ROW_CLASS = 'ycb-collaboration-names';
+const ORIGINAL_BYLINE_CLASS = 'ycb-original-byline';
+const COLLABORATION_STORAGE = 'blockedCollaborationAuthors';
+let collaborationWrites = Promise.resolve();
+
+function videoIdentifier(item) {
+  const watchOwner = item?.closest('ytd-video-owner-renderer, #owner');
+  const renderer = item?.closest('ytd-video-renderer, yt-lockup-view-model, ytd-rich-item-renderer, ytd-compact-video-renderer');
+  const href = watchOwner ? location.href : renderer?.querySelector('a[href^="/watch?v="]')?.href;
+  if (!href) return null;
+  const id = new URL(href, location.origin).searchParams.get('v');
+  return /^[a-zA-Z0-9_-]{11}$/.test(id || '') ? id : null;
+}
+
+function rememberBlockedCollaborator(id, name) {
+  if (!id || !name) return Promise.resolve();
+  collaborationWrites = collaborationWrites.catch(() => {}).then(() => new Promise(resolve => {
+    chrome.storage.local.get([COLLABORATION_STORAGE], values => {
+      if (chrome.runtime.lastError) return resolve();
+      const videos = values?.[COLLABORATION_STORAGE] || {};
+      const previous = Array.isArray(videos[id]) ? videos[id] : [];
+      if (previous.includes(name)) return resolve();
+      chrome.storage.local.set({ [COLLABORATION_STORAGE]: { ...videos, [id]: [...previous, name] } }, () => {
+        if (chrome.runtime.lastError) console.warn('Could not record a blocked collaborator for this video');
+        resolve();
+      });
+    });
+  }));
+  return collaborationWrites;
+}
 
 /**
  * コラボ動画の2つ目以降のチャンネル名から先頭の接続詞を除去
@@ -292,14 +350,46 @@ const COLLAB_MARKER_SELECTOR = 'yt-avatar-stack-view-model';
  *     "및 エルコレ~宗右衛門超TV~"  → "エルコレ~宗右衛門超TV~"   (韓)
  *     "和エルコレ~宗右衛門超TV~"   → "エルコレ~宗右衛門超TV~"   (中)
  */
+function localeConjunction() {
+  const locale = document.documentElement.lang || 'en';
+  const language = locale.split('-')[0].toLowerCase();
+  if (YOUTUBE_CONJUNCTIONS[language]) return YOUTUBE_CONJUNCTIONS[language];
+  try {
+    return new Intl.ListFormat(locale).formatToParts(['A', 'B'])
+      .find(part => part.type === 'literal')?.value.trim().replace(/^[,،、]\s*/u, '');
+  } catch {
+    return '';
+  }
+}
+
 function stripCollabConnector(text) {
-  if (!text) return text;
-  let result = text.replace(/^[\s　、，,;；&+・]+/, '');
-  const wordPattern = new RegExp('^(?:' + COLLAB_CONNECTOR_WORDS.join('|') + ')\\s+', 'i');
-  result = result.replace(wordPattern, '');
-  const cjkPattern = new RegExp('^(?:' + COLLAB_CONNECTOR_CJK.join('|') + ')\\s*');
-  result = result.replace(cjkPattern, '');
-  return result.trim();
+  const result = text.replace(/^[\s　、，,;；&+・]+/, '').trim();
+  if (result !== text.trim()) return result;
+  const conjunction = localeConjunction();
+  if (conjunction && result === conjunction) return '';
+  if (conjunction && result.startsWith(conjunction) && /^\s/u.test(result.slice(conjunction.length))) {
+    return result.slice(conjunction.length).trim();
+  }
+  const language = (document.documentElement.lang || 'en').split('-')[0].toLowerCase();
+  const separators = { es: /^(?:y|e)\s+/i, it: /^(?:e|ed)\s+/i };
+  const fallback = COLLAB_CONNECTOR_CJK[language] || separators[language];
+  return fallback ? result.replace(fallback, '').trim() : result;
+}
+
+function cleanBylineText(text) {
+  return text.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '').trim();
+}
+
+function cleanAuthorName(name) {
+  const language = document.documentElement.lang;
+  if (/^zu(?:-|$)/i.test(language)) return name.replace(/^(?:i|ne|no)-(?=\p{L})/iu, '');
+  if (/^zh(?:-[a-z]{4})?-HK$/i.test(language)) return name.replace(/^[「『]+|[」』]+$/gu, '').trim();
+  return name;
+}
+
+function isHiddenCollaboratorCount(text) {
+  return /^(?:(?:other|plus|mais|más|weitere|and|他|ほか|あと|另|及)\s*)?\p{N}+(?:\s*(?:more(?: channels?)?|名|人|チャンネル|más|autres?|weitere|mais|ещ[её]|개|명|个|位))$/iu.test(text) ||
+    /^(?:other|plus|mais|más|weitere|and|他|ほか|あと|另|及)\s*\p{N}+$/iu.test(text);
 }
 
 /**
@@ -308,19 +398,252 @@ function stripCollabConnector(text) {
  * @param {Element} item
  * @returns {string[]} - チャンネル名の配列（2以上ならコラボ確定）
  */
-function extractAttributedChannelNames(item) {
-  const attributed = item.querySelector('#attributed-channel-name');
-  if (!attributed) return [];
-  const walker = document.createTreeWalker(attributed, NodeFilter.SHOW_TEXT);
-  const names = [];
+function readCollaborationByline(item) {
+  const source = Array.from(item.querySelectorAll(COLLAB_BYLINE_SELECTOR))
+    .find(element => isRenderedWithin(element.parentElement, item) &&
+      (element.classList.contains(ORIGINAL_BYLINE_CLASS) || isRenderedWithin(element, item)));
+  if (!source) return null;
+  const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
+  const entries = [];
+  let trailing = '';
   let node;
   while ((node = walker.nextNode())) {
-    const text = (node.textContent || '').trim();
+    if (node.parentElement.closest('[role="img"], [aria-hidden="true"], .block-btn, .ycb-collaboration-names')) continue;
+    const text = cleanBylineText(node.textContent || '');
     if (!text) continue;
-    const cleaned = names.length === 0 ? text : stripCollabConnector(text);
-    if (cleaned) names.push(cleaned);
+    const name = cleanAuthorName(entries.length ? stripCollabConnector(text) : text);
+    const linkedName = node.parentElement.closest(CHANNEL_LINK_SELECTOR);
+    if (!name || (!linkedName && (/^[\p{P}\s]+$/u.test(name) ||
+      (/^ml(?:-|$)/i.test(document.documentElement.lang) && name === 'എന്നിവ')))) continue;
+    const hiddenCount = entries.length > 0 && (isHiddenCollaboratorCount(text) || isHiddenCollaboratorCount(name));
+    if (!linkedName && (isMetadataOnlyText(name) || hiddenCount)) {
+      if (hiddenCount) trailing = text;
+      continue;
+    }
+    if (entries.some(entry => entry.name === name)) continue;
+    const badge = node.nextSibling?.nodeType === 1 && node.nextSibling.querySelector('[role="img"]');
+    entries.push({ name, prefix: text.slice(0, text.indexOf(name)), linkedName, badge });
   }
-  return names;
+  const trigger = source.querySelector('a[role="button"], button, [role="button"]') ||
+    item.querySelector(COLLAB_MARKER_SELECTOR);
+  if (entries.length === 1 && trigger && !trailing &&
+      item.querySelectorAll('yt-avatar-stack-view-model yt-avatar-shape, yt-collaboration-avatar-stack-view-model yt-avatar-shape').length === 2) {
+    const conjunction = localeConjunction();
+    const value = entries[0].name;
+    const delimiter = [conjunction && ` ${conjunction} `, '、'].find(separator => separator && value.split(separator).length === 2);
+    if (delimiter) {
+      const [first, second] = value.split(delimiter).map(cleanAuthorName);
+      entries[0].name = first;
+      entries.push({ name: second, prefix: delimiter.trim() });
+    }
+  }
+  return entries.length >= 2 || (entries.length === 1 && trailing && trigger) ? { source, entries, trailing, trigger } : null;
+}
+
+function readLinkedCollaborators(item) {
+  for (const byline of item.querySelectorAll(`ytd-channel-name, ${METADATA_ROW_SELECTOR}`)) {
+    const authors = new Map();
+    for (const link of byline.querySelectorAll(CHANNEL_LINK_SELECTOR)) {
+      const name = cleanBylineText(link.textContent);
+      if (name && !link.closest(`.${COLLAB_ROW_CLASS}`) && isRenderedWithin(link, item)) authors.set(name, link);
+    }
+    if (authors.size >= 2) return authors;
+  }
+  return null;
+}
+
+function channelPageOwner() {
+  if (!/^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)(?:\/|$)/.test(location.pathname)) return '';
+  const headline = document.querySelector('.yt-page-header-view-model__page-header-headline-info, .ytPageHeaderViewModelHeadlineInfo');
+  const title = headline?.querySelector('yt-dynamic-text-view-model [role="text"]')?.textContent ||
+    document.title.replace(/ - YouTube$/u, '');
+  return cleanBylineText(title);
+}
+
+function readChannelPagePlainAuthors(source, raw, owner) {
+  const conjunction = localeConjunction();
+  for (const separator of ['、', conjunction && ` ${conjunction} `].filter(Boolean)) {
+    const ownerFirst = raw.startsWith(owner + separator);
+    const ownerLast = raw.endsWith(separator + owner);
+    if (!ownerFirst && !ownerLast) continue;
+    const otherNames = (ownerFirst ? raw.slice(owner.length + separator.length) :
+      raw.slice(0, -owner.length - separator.length)).split(separator).map(cleanBylineText);
+    if (otherNames.some(name => !name || name === owner || isMetadataOnlyText(name) || isHiddenCollaboratorCount(name))) continue;
+    const names = ownerFirst ? [owner, ...otherNames] : [...otherNames, owner];
+    return { source, entries: names.map((name, index) => ({ name, prefix: index ? separator.trim() : '' })) };
+  }
+  return null;
+}
+
+function readRelatedPlainAuthors(item, stack, source) {
+  if (!stack || location.pathname !== '/watch' || !item.closest('#related')) return null;
+  const count = stack.querySelectorAll('yt-avatar-shape').length;
+  if (count < 2) return null;
+
+  const label = cleanBylineText(source.textContent);
+  const conjunction = localeConjunction();
+  const separators = ['、', conjunction && ` ${conjunction} `].filter(Boolean);
+  for (const separator of separators) {
+    const names = label.split(separator).map(part => cleanAuthorName(cleanBylineText(part)));
+    if (names.length !== count || new Set(names).size !== count ||
+        names.some(name => !name || isMetadataOnlyText(name) || isHiddenCollaboratorCount(name))) continue;
+    return { source, entries: names.map((name, index) => ({ name, source, prefix: index ? separator.trim() : '' })) };
+  }
+  return null;
+}
+
+function readLockupCollaborators(item) {
+  const stack = item.querySelector(COLLAB_MARKER_SELECTOR);
+  for (const row of item.querySelectorAll(METADATA_ROW_SELECTOR)) {
+    const candidates = [];
+    let identified = Boolean(stack);
+    for (const source of row.querySelectorAll(COLLAB_TEXT_SPAN_SELECTOR)) {
+      const link = source.querySelector(CHANNEL_LINK_SELECTOR);
+      const raw = cleanBylineText(link?.textContent ?? source.textContent);
+      if (!raw) continue;
+      const name = cleanAuthorName(candidates.length ? stripCollabConnector(raw) : raw);
+      if (!link && candidates.length && (isHiddenCollaboratorCount(raw) || isHiddenCollaboratorCount(name))) {
+        const label = cleanBylineText(source.getAttribute('aria-label') || '');
+        if (!isMetadataOnlyText(label) || isHiddenCollaboratorCount(label)) {
+          const nativeControl = 'button:not(.block-btn), [role="button"]';
+          if (!source.closest(nativeControl) && !source.querySelector(nativeControl)) {
+            return { entries: candidates, more: { source, entries: [], trailing: raw, trigger: stack, loadRoster: !stack } };
+          }
+          return { entries: candidates };
+        }
+      }
+      if (!link && (source.hasAttribute('aria-label') || isMetadataOnlyText(raw) || /^\p{N}+(?=\s|$)/u.test(raw))) break;
+      if (!name || isMetadataOnlyText(name)) break;
+      if (candidates.length && name !== raw) identified = true;
+      if (candidates.some(entry => entry.name === name)) continue;
+      candidates.push({ source, name, prefix: raw.slice(0, raw.indexOf(name)), linkedName: link });
+    }
+    if (identified && candidates.length >= 2) return { entries: candidates };
+    const [candidate] = candidates;
+    if (candidates.length === 1 && !candidate.linkedName) {
+      const related = readRelatedPlainAuthors(item, stack, candidate.source);
+      if (related) return { entries: related.entries, combined: related };
+      const owner = channelPageOwner();
+      if (owner) {
+        const combined = readChannelPagePlainAuthors(candidate.source, candidate.name, owner);
+        if (combined) return { entries: combined.entries, combined };
+      }
+    }
+  }
+  return null;
+}
+
+function clearCollaborationByline(item) {
+  item.querySelectorAll(`.${COLLAB_ROW_CLASS}`).forEach(row => row.remove());
+  item.querySelectorAll(`.${ORIGINAL_BYLINE_CLASS}`).forEach(source => source.classList.remove(ORIGINAL_BYLINE_CLASS));
+}
+
+async function fetchCollaboratorRoster(id) {
+  const response = await fetch(new URL(`/watch?v=${id}`, location.origin), { signal: AbortSignal.timeout(8000) });
+  if (!response.ok || new URL(response.url).searchParams.get('v') !== id) return [];
+  const html = await response.text();
+  const raw = html.match(/\b(?:var\s+)?ytInitialData\s*=\s*(\{[^\r\n]*?\})\s*;\s*<\/script>/u)?.[1];
+  if (!raw) return [];
+  const contents = JSON.parse(raw).contents?.twoColumnWatchNextResults?.results?.results?.contents;
+  const owner = contents?.find(row => row.videoSecondaryInfoRenderer)?.videoSecondaryInfoRenderer.owner?.videoOwnerRenderer;
+  const dialog = owner?.navigationEndpoint?.showDialogCommand?.panelLoadingStrategy?.inlineContent?.dialogViewModel;
+  return (dialog?.customContent?.listViewModel?.listItems || []).flatMap(({ listItemViewModel: entry }) => {
+    const name = entry?.title?.content?.trim();
+    const id = entry?.title?.commandRuns?.[0]?.onTap?.innertubeCommand?.browseEndpoint?.browseId;
+    return name && /^UC[\w-]{22}$/u.test(id || '') ? [{ name, path: `/channel/${id}` }] : [];
+  });
+}
+
+function appendCollaboratorRoster(item, row, label, onBlock) {
+  const id = videoIdentifier(item);
+  if (!id) {
+    row.append(label);
+    return;
+  }
+  const details = document.createElement('details');
+  details.className = 'ycb-collaboration-roster';
+  const summary = document.createElement('summary');
+  summary.className = 'ycb-collaboration-name';
+  summary.textContent = label;
+  const list = document.createElement('div');
+  details.append(summary, list);
+  row.append(details);
+  const ja = document.documentElement.lang.startsWith('ja');
+  let loading = false;
+  details.addEventListener('click', event => event.stopPropagation());
+  details.addEventListener('toggle', async () => {
+    if (!details.open || loading || list.querySelector('a')) return;
+    loading = true;
+    list.textContent = ja ? '投稿者を読み込み中…' : 'Loading collaborators…';
+    try {
+      const authors = await fetchCollaboratorRoster(id);
+      if (authors.length < 2) throw new Error('Collaborator list unavailable');
+      const settings = await readSettings();
+      if (!details.isConnected || details.closest('[hidden]') || videoIdentifier(item) !== id) return;
+      if (!settings || settings[STORAGE_KEYS.BLOCKER_ENABLED] === false || settings[STORAGE_KEYS.SHOW_CLOSE_BUTTON] === false) return;
+      const whitelist = new Set(settings[STORAGE_KEYS.WHITELISTED_CHANNELS] || []);
+      list.replaceChildren();
+      for (const { name, path } of authors) {
+        const author = document.createElement('span');
+        author.className = 'ycb-collaboration-author';
+        const link = document.createElement('a');
+        link.href = path;
+        link.textContent = name;
+        if (settings[STORAGE_KEYS.WHITELIST_BYPASS_ALL] === false || !whitelist.has(name)) {
+          author.append(createChannelBlockButton(name, () => rememberBlockedCollaborator(id, name).then(onBlock)));
+        }
+        author.append(link);
+        list.append(author);
+      }
+    } catch {
+      list.textContent = ja ? '投稿者一覧を取得できませんでした。閉じて開き直すと再試行できます。' :
+        'Could not load collaborators. Close and reopen to retry.';
+    } finally {
+      loading = false;
+    }
+  });
+}
+
+function renderCollaborationByline(item, { source, entries, trailing, trigger, loadRoster }, onBlock, keepOtherRows = false) {
+  const previous = source.nextElementSibling;
+  if (previous?.classList.contains(COLLAB_ROW_CLASS)) return;
+  if (!keepOtherRows) clearCollaborationByline(item);
+  const row = document.createElement('span');
+  row.className = COLLAB_ROW_CLASS;
+  function openNativeList(event) {
+    event.stopPropagation();
+    event.preventDefault();
+    requestCollaboratorDialog(source);
+    trigger.click();
+  }
+  function appendNativeControl(label) {
+    const part = document.createElement('button');
+    part.type = 'button';
+    part.className = 'ycb-collaboration-name';
+    part.textContent = label;
+    part.addEventListener('click', openNativeList);
+    return part;
+  }
+  for (const { name, prefix, linkedName, badge } of entries) {
+    if (prefix) row.append(` ${prefix} `);
+    const group = document.createElement('span');
+    group.className = 'ycb-collaboration-author';
+    let label;
+    if (linkedName) {
+      label = document.createElement('a');
+      label.href = linkedName.href;
+    } else {
+      label = trigger ? appendNativeControl(name) : document.createElement('span');
+    }
+    label.textContent = name;
+    if (badge) label.append(badge.cloneNode(true));
+    group.append(createChannelBlockButton(name, () => rememberBlockedCollaborator(videoIdentifier(item), name).then(onBlock)), label);
+    row.append(group, ' ');
+  }
+  if (trailing && trigger) row.append(appendNativeControl(trailing));
+  if (trailing && loadRoster) appendCollaboratorRoster(item, row, trailing, onBlock);
+  source.classList.add(ORIGINAL_BYLINE_CLASS);
+  source.after(row);
 }
 
 // ============================================================
@@ -335,7 +658,65 @@ const VIDEO_TITLE_SELECTOR = [
   "yt-formatted-string#description-text",
   "ytd-video-renderer #video-title",
   "yt-formatted-string#video-title",
+  ".ytLockupMetadataViewModelTitle",
+  ".yt-lockup-metadata-view-model__title",
+  ".yt-lockup-metadata-view-model-wiz__title",
+  ".ytLockupMetadataViewModelWizTitle",
 ].join(", ");
+
+function filterVideoTitle(item, { titleKeywords, titleRegexList, parentSelectors }) {
+  const title = item.querySelector(VIDEO_TITLE_SELECTOR)?.textContent;
+  if (title && (matchesKeywordSets(title, titleKeywords) || titleRegexList.some(regex => matchesRegex(regex, title)))) {
+    hideItemOrParent(item, parentSelectors);
+  }
+}
+
+function matchesRegex(regex, value) {
+  regex.lastIndex = 0;
+  return regex.test(value);
+}
+
+function isRenderedWithin(element, container) {
+  if (window.getComputedStyle(element).visibility === "hidden") return false;
+  for (let node = element; node && node !== container; node = node.parentElement) {
+    const style = window.getComputedStyle(node);
+    if (style.display === "none" || style.contentVisibility === "hidden") return false;
+  }
+  return true;
+}
+
+function findLockupChannel(item) {
+  const metadata = item.querySelector("yt-content-metadata-view-model, yt-content-metadata-view-model-wiz") || item;
+  const owner = Array.from(metadata.querySelectorAll(CHANNEL_LINK_SELECTOR))
+    .find(link => link.textContent.trim() && isRenderedWithin(link, item));
+  if (owner) return owner;
+
+  const onChannelPage = /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)(?:\/|$)/.test(window.location.pathname);
+  if (onChannelPage && !item.querySelector(COLLAB_MARKER_SELECTOR)) return null;
+
+  const rows = Array.from(item.querySelectorAll(METADATA_ROW_SELECTOR));
+  const channelRow = rows.find(row => !row.querySelector(METADATA_DELIMITER_SELECTOR));
+  let candidate;
+  if (channelRow) {
+    candidate = channelRow.querySelector(COLLAB_TEXT_SPAN_SELECTOR) ||
+      channelRow.querySelector(".yt-core-attributed-string, .ytAttributedString, .yt-attributed-string") ||
+      channelRow;
+  } else {
+    candidate = rows[0]?.querySelector(COLLAB_TEXT_SPAN_SELECTOR);
+  }
+  // チャンネルの動画一覧などでは、投稿者名がなく再生数だけが表示される。
+  if (!candidate) return null;
+  const text = cleanBylineText(candidate.textContent);
+  if (isMetadataOnlyText(text) || (candidate.hasAttribute('aria-label') && /\p{N}/u.test(text))) return null;
+  return candidate;
+}
+
+function clearCardButtons(item) {
+  item.querySelectorAll(".block-btn").forEach(button => button.remove());
+  clearCollaborationByline(item);
+  delete item.dataset.blockChannelName;
+  item.onmouseenter = null;
+}
 
 /**
  * 動画アイテムにブロックボタンを追加し、各フィルターで非表示判定を行う
@@ -344,7 +725,6 @@ const VIDEO_TITLE_SELECTOR = [
  * @param {Object} options - 処理オプション
  * @param {Set<string>} options.blockedChannels      - ブロックリスト
  * @param {string}     options.channelSelector      - チャンネル名要素のセレクタ
- * @param {string|null} options.insertBeforeSelector - ×ボタンの挿入位置セレクタ
  * @param {string|null} options.parentSelectors      - 非表示対象の親要素セレクタ
  * @param {Function}   options.onBlock               - ブロック後の再実行コールバック
  * @param {string[][]} options.channelKeywords       - チャンネルNGキーワードセット
@@ -360,7 +740,7 @@ function processVideoItem(item, options) {
   const {
     blockedChannels = new Set(),
     channelSelector,
-    insertBeforeSelector = null,
+    isLockup = false,
     parentSelectors = null,
     onBlock,
     channelKeywords = [],
@@ -368,6 +748,7 @@ function processVideoItem(item, options) {
     channelRegexList = [],
     titleRegexList = [],
     whitelistedChannels = new Set(),
+    blockedCollaborations = {},
     whitelistBypassAll = false,
     hideShortsFlag = false,
     whitelistHideShorts = false,
@@ -375,83 +756,86 @@ function processVideoItem(item, options) {
   } = options;
 
   // プレイリスト特有のタグがあれば処理スキップ
-  if (item.querySelector("yt-collection-thumbnail-view-model")) return;
+  if (item.querySelector("yt-collection-thumbnail-view-model")) {
+    clearCardButtons(item);
+    return;
+  }
 
-  const channelNameElem = item.querySelector(channelSelector);
-  if (!channelNameElem) return;
+  const titleFilters = { titleKeywords, titleRegexList, parentSelectors };
+  const linkedCollaborators = readLinkedCollaborators(item);
+  const attributed = !linkedCollaborators ? readCollaborationByline(item) : null;
+  const lockupGroup = !linkedCollaborators && !attributed && isLockup ? readLockupCollaborators(item) : null;
+  const lockupCollaborators = lockupGroup?.entries;
+  const channelNameElem = attributed?.source || linkedCollaborators?.values().next().value || lockupCollaborators?.[0].source || (isLockup ? findLockupChannel(item) :
+    Array.from(item.querySelectorAll(channelSelector)).find(candidate => isRenderedWithin(candidate, item)));
 
   // チャンネルリンク（/@ または /channel/）が取れていれば確実にチャンネル名なので、行の誤検出判定は不要
-  const channelLinkSelector = 'a[href^="/@"], a[href^="/channel/"]';
-  const channelNameLink = channelNameElem.matches?.(channelLinkSelector)
+  const channelNameLink = channelNameElem?.matches(CHANNEL_LINK_SELECTOR)
     ? channelNameElem
-    : channelNameElem.querySelector(channelLinkSelector);
+    : channelNameElem?.querySelector(CHANNEL_LINK_SELECTOR);
 
-  if (!channelNameLink) {
+  if (!channelNameLink && !attributed && !lockupCollaborators) {
     // 再生数・日付行（•区切りがある行）を誤検出した場合はスキップ
     // ただし履歴等でチャンネル名と再生数が同じ行の場合はスキップしない
-    const metadataRow = channelNameElem.closest('.yt-content-metadata-view-model__metadata-row, .ytContentMetadataViewModelMetadataRow');
-    if (metadataRow?.querySelector('.yt-content-metadata-view-model__delimiter, .ytContentMetadataViewModelDelimiter')) {
+    const metadataRow = channelNameElem?.closest(METADATA_ROW_SELECTOR);
+    if (metadataRow?.querySelector(METADATA_DELIMITER_SELECTOR)) {
       const container = metadataRow.parentElement;
-      const allRows = container?.querySelectorAll('.yt-content-metadata-view-model__metadata-row, .ytContentMetadataViewModelMetadataRow') || [];
+      const allRows = container?.querySelectorAll(METADATA_ROW_SELECTOR) || [];
       const hasChannelRow = Array.from(allRows).some(row =>
-        row !== metadataRow && !row.querySelector('.yt-content-metadata-view-model__delimiter, .ytContentMetadataViewModelDelimiter')
+        row !== metadataRow && !row.querySelector(METADATA_DELIMITER_SELECTOR)
       );
-      if (hasChannelRow) return;
-      // チャンネル名なしの再生数・日付専用行（MediumTextクラスで識別）はスキップ
-      if (container?.classList.contains('ytContentMetadataViewModelMediumText') ||
-          container?.classList.contains('yt-content-metadata-view-model--medium-text')) {
+      const isStatsOnly = channelNameElem === metadataRow ||
+        container?.matches('.ytContentMetadataViewModelMediumText, .yt-content-metadata-view-model--medium-text, .ytContentMetadataViewModelWizMediumText, .yt-content-metadata-view-model-wiz--medium-text');
+      if (hasChannelRow || isStatsOnly) {
+        clearCardButtons(item);
+        filterVideoTitle(item, titleFilters);
         return;
       }
     }
   }
 
-  let channelName = (channelNameLink || channelNameElem).textContent.trim();
-  if (!channelName) return;
+  let channelName = attributed?.entries[0].name || lockupCollaborators?.[0].name || (channelNameLink || channelNameElem)?.textContent.trim();
+  const id = videoIdentifier(item);
+  const remembered = id && Array.isArray(blockedCollaborations[id]) ? blockedCollaborations[id] : [];
+  if (!channelName) {
+    clearCardButtons(item);
+    if (parentSelectors && remembered.some(name => blockedChannels.has(name)) &&
+        !(whitelistBypassAll && remembered.some(name => whitelistedChannels.has(name)))) hideItemOrParent(item, parentSelectors);
+    filterVideoTitle(item, titleFilters);
+    return;
+  }
 
-  // コラボ動画検出：アバタースタックがあり、かつチャンネルリンクが取れていない場合
-  const isCollab = !channelNameLink && !!item.querySelector(COLLAB_MARKER_SELECTOR);
-  let collabFormat = null;       // 'lockup' | 'attributed' | null
+  // コラボ動画検出：複数のチャンネル名を持つアバタースタック
+  const isCollab = !!item.querySelector(COLLAB_MARKER_SELECTOR);
   let collabSpans = null;
-  let allChannelNames = [channelName];
+  let allChannelNames = linkedCollaborators ? [...linkedCollaborators.keys()] :
+    (attributed?.entries || lockupCollaborators)?.map(entry => entry.name) || [channelName];
 
-  if (isCollab) {
+  if (isCollab && !linkedCollaborators && !attributed && !lockupCollaborators) {
     // 形式1: Lockup（関連動画サイドバー等）—— 行内の複数 text span
-    const channelRow = channelNameElem.closest(
-      '.ytContentMetadataViewModelMetadataRow, .yt-content-metadata-view-model__metadata-row'
-    );
+    const channelRow = channelNameElem.closest(METADATA_ROW_SELECTOR);
     if (channelRow) {
-      const spans = Array.from(channelRow.querySelectorAll(COLLAB_TEXT_SPAN_SELECTOR));
-      if (spans.length >= 2) {
-        collabFormat = 'lockup';
-        collabSpans = spans;
-        allChannelNames = spans.map((span, idx) => {
+      const candidates = Array.from(channelRow.querySelectorAll(COLLAB_TEXT_SPAN_SELECTOR))
+        .map((span, idx) => {
           const raw = (span.textContent || '').trim();
-          return idx === 0 ? raw : stripCollabConnector(raw);
-        }).filter(Boolean);
+          return { span, name: idx === 0 ? raw : stripCollabConnector(raw) };
+        })
+        .filter(({ span, name }) => name && !isMetadataOnlyText(name) && !isHiddenCollaboratorCount(name) &&
+          (!span.hasAttribute('aria-label') || span.querySelector(CHANNEL_LINK_SELECTOR)))
+        .filter(({ name }, index, entries) => entries.findIndex(entry => entry.name === name) === index);
+      if (candidates.length >= 2 && (!channelNameLink || candidates.some(({ name }) => name === channelName))) {
+        collabSpans = candidates.map(({ span }) => span);
+        allChannelNames = candidates.map(({ name }) => name);
+        channelName = allChannelNames[0];
       }
     }
 
-    // 形式2: ytd-video-renderer 等の #attributed-channel-name 形式
-    if (!collabFormat) {
-      const names = extractAttributedChannelNames(item);
-      if (names.length >= 2) {
-        collabFormat = 'attributed';
-        allChannelNames = names;
-      }
-    }
-
-    // コラボ検出に成功したら、主キーとなる channelName を1つ目に揃える
-    if (collabFormat && allChannelNames.length > 0) {
-      channelName = allChannelNames[0];
-    }
   }
 
   // SPA遷移でチャンネル名が変わった場合、ボタンとホバー状態をリセット
-  if (item.dataset.blockChannelName && item.dataset.blockChannelName !== channelName) {
-    item.querySelectorAll('.block-btn').forEach(btn => btn.remove());
-    delete item.dataset.hoverBound;
-  }
-  item.dataset.blockChannelName = channelName;
+  const channelNames = JSON.stringify(allChannelNames);
+  if (item.dataset.blockChannelName !== channelNames) clearCardButtons(item);
+  item.dataset.blockChannelName = channelNames;
 
   // ホワイトリスト判定（ホワイトリストが有効かつ登録済みの場合のみ適用）
   // コラボの場合はいずれかのチャンネルがホワイトリスト登録されていれば適用
@@ -462,7 +846,25 @@ function processVideoItem(item, options) {
   if (isWhitelisted || !showCloseButton) {
     // ホワイトリスト登録チャンネル、または×ボタン非表示設定：既存の×ボタンがあれば全て削除
     item.querySelectorAll('.block-btn').forEach(btn => btn.remove());
-  } else if (collabFormat === 'lockup') {
+    clearCollaborationByline(item);
+  } else if (attributed) {
+    renderCollaborationByline(item, attributed, onBlock);
+  } else if (linkedCollaborators) {
+    for (const [name, link] of linkedCollaborators) {
+      if (link.previousElementSibling?.dataset.channelName !== name) {
+        link.before(createChannelBlockButton(name, () => rememberBlockedCollaborator(id, name).then(onBlock)));
+      }
+    }
+  } else if (lockupCollaborators) {
+    if (lockupGroup.combined) {
+      renderCollaborationByline(item, lockupGroup.combined, onBlock);
+    } else {
+      for (const entry of lockupCollaborators) {
+        renderCollaborationByline(item, { source: entry.source, entries: [entry] }, onBlock, true);
+      }
+    }
+    if (lockupGroup.more) renderCollaborationByline(item, lockupGroup.more, onBlock, true);
+  } else if (collabSpans) {
     // コラボ動画（Lockup形式）：各チャンネル名 span の直前に × を1つずつ挿入
     collabSpans.forEach((span, idx) => {
       const name = allChannelNames[idx];
@@ -472,40 +874,15 @@ function processVideoItem(item, options) {
       const btn = createChannelBlockButton(name, onBlock);
       span.parentElement.insertBefore(btn, span);
     });
-  } else if (collabFormat === 'attributed') {
-    // コラボ動画（ytd-video-renderer形式）：標準挿入位置にN個の×を並べる
-    const insertTarget = insertBeforeSelector ? item.querySelector(insertBeforeSelector) : null;
-    const container = insertTarget?.parentElement || channelNameElem.parentElement;
-    if (container) {
-      const existing = Array.from(container.querySelectorAll(':scope > .block-btn'));
-      if (existing.length !== allChannelNames.length) {
-        existing.forEach((b) => b.remove());
-        allChannelNames.forEach((name) => {
-          const btn = createChannelBlockButton(name, onBlock);
-          if (insertTarget) container.insertBefore(btn, insertTarget);
-          else container.appendChild(btn);
-        });
-      }
-    }
   } else {
     // 未登録チャンネル：×ボタンを挿入
-    if (!item.querySelector('.block-btn')) {
+    if (!channelNameElem.previousElementSibling?.matches('.block-btn')) {
+      item.querySelectorAll('.block-btn').forEach(button => button.remove());
       const btn = createChannelBlockButton(channelName, onBlock);
-      const insertTarget = insertBeforeSelector
-        ? item.querySelector(insertBeforeSelector)
-        : null;
-      if (insertTarget) {
-        insertTarget.parentElement.insertBefore(btn, insertTarget);
-      } else if (channelNameElem.parentElement) {
-        channelNameElem.parentElement.insertBefore(btn, channelNameElem);
-      }
+      channelNameElem.before(btn);
     }
   }
 
-  // マウスがitem（親要素）に入ったらチャンネル名を保存
-  if (!item.dataset.hoverBound) {
-    item.dataset.hoverBound = "1";
-  }
   // 常に最新のチャンネル名でホバーイベントを設定
   item.onmouseenter = () => {
     hoveredChannelName = channelName;
@@ -523,17 +900,14 @@ function processVideoItem(item, options) {
     }
 
     // 非表示になっていた場合は復元
-    item.style.display = "";
-    if (parentSelectors) {
-      const parent = item.closest(parentSelectors);
-      if (parent) parent.style.display = "";
-    }
+    restoreElement(item);
+    if (parentSelectors) restoreElement(item.closest(parentSelectors));
     // ホワイトリスト有効：全フィルターをスキップ
     return;
   }
 
   // ブロックリストによる非表示（コラボ動画はいずれかのチャンネルがマッチすれば非表示）
-  if (allChannelNames.some(name => blockedChannels.has(name))) {
+  if ([...allChannelNames, ...remembered].some(name => blockedChannels.has(name))) {
     if (parentSelectors == null) return;
     hideItemOrParent(item, parentSelectors);
     return;
@@ -546,54 +920,13 @@ function processVideoItem(item, options) {
   }
 
   // チャンネル名正規表現によるブロック判定
-  if (allChannelNames.some(name => channelRegexList.some((regex) => regex.test(name)))) {
+  if (allChannelNames.some(name => channelRegexList.some(regex => matchesRegex(regex, name)))) {
     if (parentSelectors == null) return;
     hideItemOrParent(item, parentSelectors);
     return;
   }
 
-  // 動画タイトルの取得
-  const titleElem = item.querySelector(VIDEO_TITLE_SELECTOR);
-  if (!titleElem) return;
-
-  const titleText = titleElem.textContent || "";
-
-  // 動画タイトルキーワードANDブロック判定
-  if (matchesKeywordSets(titleText, titleKeywords)) {
-    hideItemOrParent(item, parentSelectors);
-    return;
-  }
-
-  // タイトル正規表現によるブロック判定
-  if (titleRegexList.some((regex) => regex.test(titleText))) {
-    hideItemOrParent(item, parentSelectors);
-  }
-}
-
-// ============================================================
-// ショート動画フラグ
-// ============================================================
-
-/**
- * hideShortsFlagの状態をストレージから取得して反映する
- * @param {Function} callback
- */
-function loadHideShortsFlag(callback) {
-  chrome.storage.local.get([STORAGE_KEYS.HIDE_SHORTS_FLAG], (result) => {
-    hideShortsFlag = !!result[STORAGE_KEYS.HIDE_SHORTS_FLAG];
-    if (callback) callback();
-  });
-}
-
-/**
- * hideShortsFlagの状態を切り替えてストレージに保存し、runBlockerを再実行
- */
-function toggleHideShortsFlag() {
-  hideShortsFlag = !hideShortsFlag;
-  chrome.storage.local.set({ [STORAGE_KEYS.HIDE_SHORTS_FLAG]: hideShortsFlag }, () => {
-    console.log(`hideShortsFlag is now ${hideShortsFlag}`);
-    runBlocker();
-  });
+  filterVideoTitle(item, titleFilters);
 }
 
 // ============================================================

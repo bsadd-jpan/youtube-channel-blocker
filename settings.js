@@ -201,6 +201,9 @@ document.addEventListener('DOMContentLoaded', () => {
   tabAdvancedSettingsBtn.addEventListener('click', () => {
     switchTab('advancedSettings');
     advancedSubtabs.style.display = 'block';
+    if (!advancedSubtabs.querySelector('.advanced-subtab.active')) {
+      advancedSubtabs.querySelector('#channelRegex').click();
+    }
   });
 
   // 高度な設定以外のタブクリック時にサブタブを閉じる
@@ -991,7 +994,7 @@ document.addEventListener('DOMContentLoaded', () => {
   /** ホワイトリストバイパストグルボタン */
   whitelistBypassButton.addEventListener('click', () => {
     chrome.storage.local.get(STORAGE_KEYS.WHITELIST_BYPASS_ALL, (result) => {
-      const next = !result[STORAGE_KEYS.WHITELIST_BYPASS_ALL];
+      const next = result[STORAGE_KEYS.WHITELIST_BYPASS_ALL] === false;
       chrome.storage.local.set({ [STORAGE_KEYS.WHITELIST_BYPASS_ALL]: next }, () => {
         getCurrentLang(lang => {
           updateWhitelistBypassState(next, lang);
