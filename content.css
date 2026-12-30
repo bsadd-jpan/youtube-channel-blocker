@@ -18,6 +18,48 @@
   margin-right: 4px;
 }
 
+.ycb-original-byline {
+  display: none !important;
+}
+
+.ycb-collaboration-author {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+ytd-video-owner-renderer .ycb-collaboration-names {
+  font-size: 1.4rem;
+  font-weight: 500;
+  line-height: 2rem;
+}
+
+.ycb-collaboration-name {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ycb-collaboration-name:hover {
+  text-decoration: underline;
+}
+
+.ycb-collaboration-roster {
+  display: inline-block;
+}
+
+.ycb-collaboration-roster > div {
+  padding: 4px 0;
+}
+
+.ycb-collaboration-roster .ycb-collaboration-author {
+  display: flex;
+}
+
 /* コメント内容ブロックボタン */
 .ycb-block-comment-btn {
   margin-left: 8px;

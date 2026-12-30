@@ -40,6 +40,7 @@ const I18N = {
   langSwitch:  { ja: '言語（Language）: 日本語',             en: 'Language(言語): English' },
   saved:       { ja: '保存しました',                         en: 'Saved' },
   saveFailed:  { ja: '保存に失敗しました',                   en: 'Failed to save' },
+  blockSaveFailed: { ja: 'ブロックを保存できませんでした。もう一度 × を押してください', en: 'Could not save the block. Click × to retry.' },
   listEmpty:   { ja: 'リストは空です',                       en: 'List is empty' },
   removedLast: { ja: '直近の1つを削除しました',              en: 'Removed last entry' },
   enabled:     { ja: '有効化しました',                       en: 'Enabled' },
